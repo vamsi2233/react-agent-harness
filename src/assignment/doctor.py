@@ -76,7 +76,17 @@ def main() -> int:
         try:
             response = httpx.get(
                 models_url,
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    **(
+                        {
+                            "Modal-Key": os.environ["MODAL_KEY"],
+                            "Modal-Secret": os.environ["MODAL_SECRET"],
+                        }
+                        if os.environ.get("MODAL_KEY") and os.environ.get("MODAL_SECRET")
+                        else {}
+                    ),
+                },
                 timeout=10,
             )
             if response.status_code in {401, 403}:

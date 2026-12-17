@@ -106,7 +106,13 @@ class CodeAgent(Agent):
             try:
                 args = json.loads(call["function"]["arguments"] or "{}")
                 if name == "execute":
-                    result = self.env.execute(args["command"])
+                    # Optional overrides (cwd, timeout, env, shell) the model set.
+                    options = {
+                        key: args[key]
+                        for key in ("cwd", "timeout", "env", "shell")
+                        if args.get(key) is not None
+                    }
+                    result = self.env.execute(args["command"], **options)
                     content = format_tool_output(
                         {"output": result["output"], "returncode": result["returncode"]}
                     )

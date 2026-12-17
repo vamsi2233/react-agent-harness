@@ -11,3 +11,4 @@ data/*
 !data/.gitkeep
 .env
 .DS_Store
+.env.bak

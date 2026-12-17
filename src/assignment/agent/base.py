@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import time
 import yaml
 from pathlib import Path
 from typing import Any
@@ -118,10 +119,17 @@ class Agent:
         if max_retries < 0:
             raise RuntimeError("OPENAI_MAX_RETRIES must be non-negative.")
 
+        # Modal Model APIs authenticate with proxy-token headers. When
+        # MODAL_KEY/MODAL_SECRET are set, send them on every request.
+        modal_headers = {
+            "Modal-Key": os.environ.get("MODAL_KEY", ""),
+            "Modal-Secret": os.environ.get("MODAL_SECRET", ""),
+        }
         self.client = OpenAI(
             api_key=api_key,
             base_url=base_url,
             max_retries=max_retries,
+            default_headers=modal_headers if all(modal_headers.values()) else None,
         )
 
         self.logs_save_path = logs_save_path
@@ -174,6 +182,7 @@ class Agent:
         # TODO(1.1.a): Add machinery to maintain agent state as it takes actions
         # and observes the results.
         self.history = []
+        self.timings: list[dict[str, Any]] = []  # per-step seconds (experiments)
         self.memory = None 
 
     def load_skills(self, skills_path: Path) -> dict[str, dict[str, str]]:
@@ -444,6 +453,7 @@ class Agent:
     def run(self) -> None:
         """Run ReAct steps, always saving the trajectory and stopping Modal."""
 
+        run_started = time.perf_counter()
         try:
             while not self.finished:
                 # TODO(1.2) Run the ReAct loop. Orchestrate the sequence of
@@ -462,8 +472,18 @@ class Agent:
                 # request in your shared loop. It already estimates active tokens
                 # and handles the threshold, and tracks compaction events for
                 # logging.
-                self.maybe_compact_context()
+                t0 = time.perf_counter()
+                compacted = self.maybe_compact_context()
+                t1 = time.perf_counter()
                 message = self.query_language_model()
+                t2 = time.perf_counter()
+                timing = {
+                    "step": self.steps_taken,
+                    "compaction_s": round(t1 - t0, 3) if compacted else 0.0,
+                    "llm_s": round(t2 - t1, 3),
+                    "tool_s": 0.0,
+                }
+                self.timings.append(timing)
 
                 assistant = {"role": "assistant", "content": message.get("content") or ""}
                 if message.get("tool_calls"):
@@ -482,11 +502,31 @@ class Agent:
                     continue
 
                 observations = self.execute_tool_calls(tool_calls)
+                timing["tool_s"] = round(time.perf_counter() - t2, 3)
                 self.history.extend(observations)
 
 
             # raise NotImplementedError
         finally:
+            # Experiment timing log, written beside the trajectory (added; the
+            # provided block below is unchanged).
+            if self.logs_save_path:
+                totals = {
+                    key: round(sum(t[key] for t in self.timings), 3)
+                    for key in ("llm_s", "tool_s", "compaction_s")
+                }
+                Path(self.logs_save_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(self.logs_save_path).with_suffix(".timings.json").write_text(
+                    json.dumps(
+                        {
+                            "run_s": round(time.perf_counter() - run_started, 3),
+                            "steps": len(self.timings),
+                            **totals,
+                            "per_step": self.timings,
+                        },
+                        indent=2,
+                    )
+                )
             # This block is provided infrastructure. Do not modify it: a
             # trajectory is required even when a run fails.
             if self.logs_save_path:
